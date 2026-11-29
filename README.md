@@ -34,6 +34,14 @@ A **zero-dependency (~1.5 MB RAM)** **Telegram + Google Gemini AI Live Router As
 
 ---
 
+## 📸 Screenshots
+
+| Commands & 13 Thermal Sensors | Turbo Mode & AI Chat | Instant New Device Alert |
+| :---: | :---: | :---: |
+| ![Commands & Thermal Sensors](screenshots/01-commands-temp.png) | ![Turbo Mode & AI](screenshots/02-turbo-ai.png) | ![New Device Alert](screenshots/03-new-device-alert.png) |
+
+---
+
 ## 🛠️ A-to-Z Beginner Setup Guide
 
 ### Step 1: Create Your Own Telegram Bot (2 minutes)
