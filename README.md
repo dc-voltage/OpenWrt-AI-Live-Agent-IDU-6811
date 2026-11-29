@@ -1,5 +1,7 @@
 # OpenWrt AI Live Agent (JioRouter AX6000 / `JIDU6811`)
 
+![OpenWrt AI Live Agent Pro Menu](screenshots/pro-menu-banner.jpg)
+
 A **zero-dependency (~1.5 MB RAM)** **Telegram + Google Gemini AI Live Router Assistant** built for OpenWrt (tested on **JioRouter AX6000 `JIDU6811` / Qualcomm IPQ9574, OpenWrt SNAPSHOT `aarch64`**).
 
 > **Privacy & Bring-Your-Own-Key (BYOK):**  
