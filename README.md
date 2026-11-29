@@ -10,27 +10,29 @@ A **zero-dependency (~1.5 MB RAM)** **Telegram + Google Gemini AI Live Router As
 ## ✨ What This Agent Can Do
 
 ### 1. Live Hardware & Network Telemetry
+- **`/menu`** — Interactive inline control buttons (no typing needed!).
 - **`/status`** — Device model, uptime, CPU frequency & governor, max temperature across **13 hardware thermal sensors**, RAM + zram usage, active NAT conntrack flows, WAN IPv4/IPv6, gateway ping, and Wi-Fi radio count.
+- **`/traffic`** — Live WAN download/upload speed (**Mbps**), total RX/TX **GB used**, and top active LAN IPs.
 - **`/temp`** — Detailed °C reading from all 13 thermal zones (`cpu0`–`cpu3`, `nss-top-thermal`, `wcss-phyb-thermal`, `ubi-0`–`3`, etc.).
 - **`/net`** — WAN IPv4, IPv6, gateway reachability, `1.1.1.1` latency & packet loss, active flows.
 - **`/clients`** — Connected 2.4 GHz / 5 GHz Wi-Fi stations (MAC, signal dBm, TX/RX rates) + DHCP hostnames & IPs.
 - **`/logs`** — Last 20 lines of `logread`.
 
 ### 2. Active Router Controls (`ubus` + `sysfs`, Admin-Only)
-- **`/turbo`** — Switch CPU governor to `performance`.
-- **`/eco`** — Switch CPU governor to `schedutil` (power saving).
-- **`/kick <mac>`** — Disconnect a Wi-Fi client immediately via `hostapd`.
-- **`/ban <mac> <seconds>`** — Kick and temporarily ban a Wi-Fi client (default `300s`).
+- **`/turbo` / `/eco`** — Switch CPU governor between `performance` and `schedutil`.
+- **`/kick <mac>` / `/ban <mac> <seconds>`** — Disconnect or time-ban a Wi-Fi client immediately via `hostapd`.
 - **`/bans`** — List active Wi-Fi bans.
+- **`/reboot`** — Safe reboot with 2-step inline confirmation button.
 
-### 3. Proactive Auto-Alerts (Background Monitor)
-- 🆕 **New Device Alert:** Notifies you when a new MAC address gets a DHCP lease.
+### 3. Proactive Auto-Alerts & Daily Digest
+- 🆕 **New Device Alert:** Notifies you when a new MAC address gets a DHCP lease—with instant **`[Kick]` / `[Ban 5m]`** buttons!
 - 🔥 **Thermal Alert:** Warns if any sensor reaches `>= 80°C` (configurable).
-- 🔴/🔵/🟢 **Internet State Alerts:** Notifies on Internet DOWN (`100%` loss), SLOW (`>= 120 ms` or packet loss), and RECOVERED.
+- 🔴/🔵/🟢 **Internet State Alerts + AI Diagnosis:** Notifies on Internet DOWN/SLOW/RECOVERED and summarizes `logread` clues on recovery.
+- ☀️ **Daily Health Digest:** Automatic daily morning summary (`DAILY_DIGEST_HOUR=09`).
 
-### 4. Natural-Language AI Diagnosis (Google Gemini)
-- Send `/ask <question>` or **just type any normal message** (e.g., *"Why is my ping high?"*, *"Which device has weak Wi-Fi signal?"*, *"Check CPU temp and logs"*).
-- The agent automatically attaches a **live snapshot** of your router's telemetry and recent logs and sends it to Gemini (`gemini-2.5-flash` with automatic fallback to `gemini-2.5-flash-lite` / `gemini-2.0-flash`).
+### 4. True AI Agent (Google Gemini + Tool-Calling)
+- Send `/ask <question>` or **just type any normal message** (e.g., *"Why is my ping high?"*, *"Switch to turbo mode"*, *"Kick unknown device"*).
+- The agent attaches a **live telemetry snapshot** and can execute safe actions (with inline **`[Confirm]` / `[Cancel]`** buttons for destructive actions).
 
 ---
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# OpenWrt AI Live Agent — Zero-dependency POSIX sh + curl + jsonfilter + ubus
+# OpenWrt AI Live Agent (Pro) — Zero-dependency POSIX sh + curl + jsonfilter + ubus
 
 CONF_FILE="${1:-/etc/openwrt-ai-agent.conf}"
 [ -f "$CONF_FILE" ] || { echo "Missing config: $CONF_FILE" >&2; exit 1; }
@@ -12,6 +12,7 @@ OFFSET_FILE="${STATE_DIR}/offset"
 KNOWN_LEASES_FILE="${STATE_DIR}/known_macs"
 LAST_NET_FILE="${STATE_DIR}/last_net"
 LAST_TEMP_ALERT_FILE="${STATE_DIR}/last_temp_alert"
+LAST_DIGEST_DAY_FILE="${STATE_DIR}/last_digest_day"
 mkdir -p "$STATE_DIR"
 
 BRAND_FOOTER="${BRAND_FOOTER:-⚡ Powered by DC}"
@@ -19,7 +20,10 @@ ALERT_TEMP_C="${ALERT_TEMP_C:-80}"
 SLOW_PING_MS="${SLOW_PING_MS:-120}"
 POLL_TIMEOUT="${POLL_TIMEOUT:-25}"
 MONITOR_INTERVAL="${MONITOR_INTERVAL:-30}"
+DAILY_DIGEST_HOUR="${DAILY_DIGEST_HOUR:-09}"
 GEMINI_MODELS="${GEMINI_MODELS:-gemini-2.5-flash gemini-2.5-flash-lite gemini-2.0-flash}"
+
+MAIN_MENU_KB='{"inline_keyboard":[[{"text":"📊 Status","callback_data":"cmd:/status"},{"text":"🌡️ Temp","callback_data":"cmd:/temp"},{"text":"📈 Traffic","callback_data":"cmd:/traffic"}],[{"text":"📡 Clients","callback_data":"cmd:/clients"},{"text":"🌐 Net","callback_data":"cmd:/net"},{"text":"📜 Logs","callback_data":"cmd:/logs"}],[{"text":"⚡ Turbo","callback_data":"cmd:/turbo"},{"text":"🍃 Eco","callback_data":"cmd:/eco"},{"text":"🔄 Reboot","callback_data":"cmd:/reboot"}]]}'
 
 json_escape() {
     printf '%s' "$1" | awk '
@@ -38,13 +42,40 @@ json_escape() {
 tg_send() {
     local chat_id="$1"
     local text="$2"
+    local kb="${3:-}"
     local full_text="${text}
 
 ${BRAND_FOOTER}"
     local payload
-    payload=$(printf '{"chat_id":%s,"text":%s,"disable_web_page_preview":true}' \
-        "$(json_escape "$chat_id")" "$(json_escape "$full_text")")
+    if [ -n "$kb" ]; then
+        payload=$(printf '{"chat_id":%s,"text":%s,"disable_web_page_preview":true,"reply_markup":%s}' \
+            "$(json_escape "$chat_id")" "$(json_escape "$full_text")" "$kb")
+    else
+        payload=$(printf '{"chat_id":%s,"text":%s,"disable_web_page_preview":true}' \
+            "$(json_escape "$chat_id")" "$(json_escape "$full_text")")
+    fi
     curl -sS -m 15 -X POST "${TG_API}/sendMessage" \
+        -H "Content-Type: application/json" \
+        -d "$payload" >/dev/null 2>&1 || true
+}
+
+tg_answer_cb() {
+    local cb_id="$1"
+    local note="${2:-}"
+    local payload
+    if [ -n "$note" ]; then
+        payload=$(printf '{"callback_query_id":%s,"text":%s}' "$(json_escape "$cb_id")" "$(json_escape "$note")")
+    else
+        payload=$(printf '{"callback_query_id":%s}' "$(json_escape "$cb_id")")
+    fi
+    curl -sS -m 10 -X POST "${TG_API}/answerCallbackQuery" \
+        -H "Content-Type: application/json" \
+        -d "$payload" >/dev/null 2>&1 || true
+}
+
+tg_register_commands() {
+    local payload='{"commands":[{"command":"menu","description":"Interactive control buttons"},{"command":"status","description":"System, CPU, RAM, Temp, WAN & Flows"},{"command":"traffic","description":"Live Mbps speed, GB used & top IPs"},{"command":"clients","description":"Connected Wi-Fi & DHCP clients"},{"command":"temp","description":"All hardware thermal sensors"},{"command":"net","description":"WAN IPv4/IPv6, ODU & Ping latency"},{"command":"logs","description":"Last 20 system log lines"},{"command":"turbo","description":"CPU performance mode"},{"command":"eco","description":"CPU schedutil power-saving mode"},{"command":"kick","description":"Disconnect Wi-Fi client (/kick <mac>)"},{"command":"ban","description":"Ban Wi-Fi client (/ban <mac> <sec>)"},{"command":"bans","description":"Show banned Wi-Fi MACs"},{"command":"reboot","description":"Reboot router (with confirmation)"},{"command":"ask","description":"Ask AI anything about live router"}]}'
+    curl -sS -m 10 -X POST "${TG_API}/setMyCommands" \
         -H "Content-Type: application/json" \
         -d "$payload" >/dev/null 2>&1 || true
 }
@@ -116,9 +147,40 @@ cmd_net() {
         "$wan_ip" "$gw" "$wan6_ip" "$avg" "$loss" "$(wc -l < /proc/net/nf_conntrack 2>/dev/null || echo 0)"
 }
 
+cmd_traffic() {
+    local wan_dev rx1 tx1 rx2 tx2 dl_mbps ul_mbps rx_gb tx_gb top_ips
+    wan_dev=$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || echo "wan")
+    read -r rx1 tx1 <<EOF
+$(awk -v d="${wan_dev}:" '$1==d {print $2, $10}' /proc/net/dev 2>/dev/null || echo "0 0")
+EOF
+    sleep 1
+    read -r rx2 tx2 <<EOF
+$(awk -v d="${wan_dev}:" '$1==d {print $2, $10}' /proc/net/dev 2>/dev/null || echo "0 0")
+EOF
+    dl_mbps=$(awk -v a="${rx1:-0}" -v b="${rx2:-0}" 'BEGIN {printf "%.2f", ((b-a)*8)/1000000}')
+    ul_mbps=$(awk -v a="${tx1:-0}" -v b="${tx2:-0}" 'BEGIN {printf "%.2f", ((b-a)*8)/1000000}')
+    rx_gb=$(awk -v b="${rx2:-0}" 'BEGIN {printf "%.2f", b/1073741824}')
+    tx_gb=$(awk -v b="${tx2:-0}" 'BEGIN {printf "%.2f", b/1073741824}')
+
+    top_ips=$(awk '
+        {
+            for (i=1; i<=NF; i++) {
+                if ($i ~ /^src=192\.168\./) {
+                    sub(/^src=/, "", $i); c[$i]++; break
+                }
+            }
+        }
+        END { for (ip in c) printf "%d %s\n", c[ip], ip }
+    ' /proc/net/nf_conntrack 2>/dev/null | sort -rn | head -n 5 | awk '{printf "• %s: %s flows\n", $2, $1}')
+    [ -z "$top_ips" ] && top_ips="• (none)"
+
+    printf "📈 Live WAN Traffic (%s)\n• Download: %s Mbps\n• Upload: %s Mbps\n• Total RX: %s GB | TX: %s GB\n\n🔥 Top Active LAN IPs:\n%s" \
+        "$wan_dev" "$dl_mbps" "$ul_mbps" "$rx_gb" "$tx_gb" "$top_ips"
+}
+
 cmd_clients() {
     local out="📡 Connected Clients:"
-    local iface ssid mac sig line host ip
+    local iface ssid mac line host
     for iface in $(iwinfo 2>/dev/null | awk '/ESSID:/ {print $1}'); do
         ssid=$(iwinfo "$iface" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)".*/\1/p')
         out="${out}
@@ -218,23 +280,13 @@ $(ubus call "$obj" list_bans 2>/dev/null || echo '{}')"
     printf '%s' "$out"
 }
 
-cmd_ai() {
+gemini_ask() {
     local prompt="$1"
     if [ -z "$GEMINI_API_KEY" ] || [ "$GEMINI_API_KEY" = "YOUR_GEMINI_API_KEY" ]; then
-        printf "ℹ️ Gemini API key not configured. Use /status, /net, /clients, /temp, /logs."
-        return
+        return 1
     fi
-    local context full_prompt payload resp answer model
-    context=$(printf "%s\n\n%s\n\n%s\n\n%s" "$(cmd_status)" "$(cmd_temp)" "$(cmd_clients)" "$(cmd_logs)")
-    full_prompt="You are an expert OpenWrt Router Live AI Assistant running on $(get_model_info). Answer concisely and accurately using ONLY the live router telemetry below. Do not invent facts.
-
-LIVE TELEMETRY:
-${context}
-
-USER QUESTION:
-${prompt}"
-
-    payload=$(printf '{"contents":[{"parts":[{"text":%s}]}]}' "$(json_escape "$full_prompt")")
+    local payload resp answer model
+    payload=$(printf '{"contents":[{"parts":[{"text":%s}]}]}' "$(json_escape "$prompt")")
     for model in $GEMINI_MODELS; do
         resp=$(curl -sS -m 25 -X POST \
             "https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}" \
@@ -243,26 +295,87 @@ ${prompt}"
         answer=$(printf '%s' "$resp" | jsonfilter -e '@.candidates[0].content.parts[0].text' 2>/dev/null || true)
         if [ -n "$answer" ]; then
             printf '%s' "$answer"
-            return
+            return 0
         fi
     done
-    printf "⚠️ AI temporarily unavailable (model busy/error). Try /status or retry in a moment."
+    return 1
+}
+
+cmd_ai() {
+    local chat_id="$1"
+    local prompt="$2"
+    if [ -z "$GEMINI_API_KEY" ] || [ "$GEMINI_API_KEY" = "YOUR_GEMINI_API_KEY" ]; then
+        tg_send "$chat_id" "ℹ️ Gemini API key not configured. Use /menu for live controls." "$MAIN_MENU_KB"
+        return
+    fi
+    local context full_prompt answer action target act_kb=""
+    context=$(printf "%s\n\n%s\n\n%s\n\n%s" "$(cmd_status)" "$(cmd_temp)" "$(cmd_clients)" "$(cmd_logs)")
+    full_prompt="You are an expert OpenWrt Router Live AI Agent on $(get_model_info).
+Answer concisely using ONLY the live telemetry below.
+If the user explicitly asks to perform one of these safe actions, include EXACTLY ONE action tag on the last line:
+- [ACTION:TURBO] (switch CPU to performance)
+- [ACTION:ECO] (switch CPU to schedutil)
+- [ACTION:KICK:<mac>] (kick Wi-Fi client)
+- [ACTION:BAN:<mac>] (ban Wi-Fi client 300s)
+- [ACTION:REBOOT] (reboot router)
+Otherwise do NOT include any [ACTION:...] tag.
+
+LIVE TELEMETRY:
+${context}
+
+USER QUESTION:
+${prompt}"
+
+    if ! answer=$(gemini_ask "$full_prompt"); then
+        tg_send "$chat_id" "⚠️ AI temporarily unavailable (model busy/error). Try /status or /menu."
+        return
+    fi
+
+    action=$(printf '%s\n' "$answer" | sed -n 's/.*\[ACTION:\([A-Z0-9_:.-]*\)\].*/\1/p' | tail -n 1)
+    answer=$(printf '%s\n' "$answer" | sed 's/\[ACTION:[^]]*\]//g')
+
+    case "$action" in
+        TURBO)
+            [ "$chat_id" = "$TG_ADMIN_CHAT_ID" ] && answer="${answer}
+
+$(cmd_governor performance)"
+            ;;
+        ECO)
+            [ "$chat_id" = "$TG_ADMIN_CHAT_ID" ] && answer="${answer}
+
+$(cmd_governor schedutil)"
+            ;;
+        KICK:*)
+            target="${action#KICK:}"
+            act_kb=$(printf '{"inline_keyboard":[[{"text":"✅ Confirm Kick %s","callback_data":"cmd:/kick %s"},{"text":"❌ Cancel","callback_data":"cmd:/cancel"}]]}' "$target" "$target")
+            ;;
+        BAN:*)
+            target="${action#BAN:}"
+            act_kb=$(printf '{"inline_keyboard":[[{"text":"✅ Confirm Ban 5m %s","callback_data":"cmd:/ban %s 300"},{"text":"❌ Cancel","callback_data":"cmd:/cancel"}]]}' "$target" "$target")
+            ;;
+        REBOOT)
+            act_kb='{"inline_keyboard":[[{"text":"✅ Confirm Reboot","callback_data":"cmd:/reboot_confirm"},{"text":"❌ Cancel","callback_data":"cmd:/cancel"}]]}'
+            ;;
+    esac
+
+    tg_send "$chat_id" "$answer" "$act_kb"
 }
 
 cmd_help() {
     cat <<'EOF'
-🤖 OpenWrt AI Live Agent Commands:
+🤖 OpenWrt AI Live Agent (Pro):
+Tap any button below or type a command / AI question:
+/menu — Show control buttons
 /status — System, CPU, RAM, Temp, WAN & Flows
-/net — WAN IPv4/IPv6, ODU & Ping latency
+/traffic — Live Mbps speed, GB used & top IPs
 /clients — Connected Wi-Fi & DHCP clients
 /temp — All 13 hardware thermal sensors
+/net — WAN IPv4/IPv6, ODU & Ping latency
 /logs — Last 20 system log lines
-/turbo — CPU performance mode
-/eco — CPU schedutil power-saving mode
-/kick <mac> — Disconnect Wi-Fi client
-/ban <mac> <sec> — Ban Wi-Fi client
-/bans — Show banned MACs
-/ask <question> (or send any text) — Live AI diagnosis
+/turbo | /eco — CPU performance / power-saving
+/kick <mac> | /ban <mac> <sec> — Wi-Fi access control
+/reboot — Reboot router (with confirmation)
+/ask <question> (or any text) — Live AI Agent
 EOF
 }
 
@@ -284,7 +397,7 @@ handle_message() {
     if [ -z "$TG_ADMIN_CHAT_ID" ]; then
         save_admin_chat_id "$chat_id"
         tg_send "$chat_id" "✅ Admin Chat ID bound to ${chat_id}.
-$(cmd_help)"
+$(cmd_help)" "$MAIN_MENU_KB"
         return
     fi
 
@@ -294,11 +407,17 @@ $(cmd_help)"
     arg2=$(printf '%s' "$text" | awk '{print $3}')
 
     case "$cmd" in
-        /start|/help)
-            tg_send "$chat_id" "$(cmd_help)"
+        /start|/help|/menu)
+            tg_send "$chat_id" "$(cmd_help)" "$MAIN_MENU_KB"
+            ;;
+        /cancel)
+            tg_send "$chat_id" "❌ Cancelled."
             ;;
         /status)
-            tg_send "$chat_id" "$(cmd_status)"
+            tg_send "$chat_id" "$(cmd_status)" "$MAIN_MENU_KB"
+            ;;
+        /traffic)
+            tg_send "$chat_id" "$(cmd_traffic)"
             ;;
         /net)
             tg_send "$chat_id" "$(cmd_net)"
@@ -331,32 +450,43 @@ $(cmd_help)"
             [ "$chat_id" = "$TG_ADMIN_CHAT_ID" ] || { tg_send "$chat_id" "⛔ Admin only."; return; }
             tg_send "$chat_id" "$(cmd_kick_ban "$arg1" "${arg2:-300}")"
             ;;
+        /reboot)
+            [ "$chat_id" = "$TG_ADMIN_CHAT_ID" ] || { tg_send "$chat_id" "⛔ Admin only."; return; }
+            tg_send "$chat_id" "⚠️ Are you sure you want to reboot the router?" '{"inline_keyboard":[[{"text":"✅ Confirm Reboot","callback_data":"cmd:/reboot_confirm"},{"text":"❌ Cancel","callback_data":"cmd:/cancel"}]]}'
+            ;;
+        /reboot_confirm)
+            [ "$chat_id" = "$TG_ADMIN_CHAT_ID" ] || { tg_send "$chat_id" "⛔ Admin only."; return; }
+            tg_send "$chat_id" "🔄 Rebooting router now..."
+            sleep 1
+            reboot
+            ;;
         /ask)
             local q
             q=$(printf '%s' "$text" | sed 's|^/ask *||')
-            tg_send "$chat_id" "$(cmd_ai "$q")"
+            cmd_ai "$chat_id" "$q"
             ;;
         *)
-            tg_send "$chat_id" "$(cmd_ai "$text")"
+            cmd_ai "$chat_id" "$text"
             ;;
     esac
 }
 
 run_monitor_loop() {
-    # Seed initial DHCP MACs so boot doesn't spam existing devices
     [ -f "$KNOWN_LEASES_FILE" ] || awk '{print $2}' /tmp/dhcp.leases 2>/dev/null | sort -u > "$KNOWN_LEASES_FILE"
 
     while true; do
         if [ -n "$TG_ADMIN_CHAT_ID" ]; then
-            # 1. New device detection
+            # 1. New device detection with quick Kick/Ban buttons
             if [ -s /tmp/dhcp.leases ]; then
                 while read -r _ mac ip host _; do
                     if ! grep -qi "^${mac}$" "$KNOWN_LEASES_FILE" 2>/dev/null; then
                         echo "$mac" >> "$KNOWN_LEASES_FILE"
+                        local kb
+                        kb=$(printf '{"inline_keyboard":[[{"text":"👢 Kick","callback_data":"cmd:/kick %s"},{"text":"🚫 Ban 5m","callback_data":"cmd:/ban %s 300"}]]}' "$mac" "$mac")
                         tg_send "$TG_ADMIN_CHAT_ID" "🆕 New Device Connected!
 • Host: ${host}
 • IP: ${ip}
-• MAC: ${mac}"
+• MAC: ${mac}" "$kb"
                     fi
                 done < /tmp/dhcp.leases
             fi
@@ -373,7 +503,7 @@ run_monitor_loop() {
                 fi
             fi
 
-            # 3. Network state transition alert
+            # 3. Network state transition alert + AI root-cause summary on drop
             local pout loss avg cur_net prev_net
             pout=$(ping -c 2 -W 2 1.1.1.1 2>/dev/null || echo "")
             loss=$(printf '%s\n' "$pout" | sed -n 's/.* \([0-9]*\)% packet loss.*/\1/p' | head -n 1)
@@ -390,37 +520,74 @@ run_monitor_loop() {
                 case "$cur_net" in
                     down) tg_send "$TG_ADMIN_CHAT_ID" "🔴 Internet DOWN (100% loss)" ;;
                     slow) tg_send "$TG_ADMIN_CHAT_ID" "🔵 Internet SLOW (${avg:-?} ms, ${loss}% loss)" ;;
-                    good) tg_send "$TG_ADMIN_CHAT_ID" "🟢 Internet RECOVERED (${avg} ms)" ;;
+                    good)
+                        local diag=""
+                        if [ "$prev_net" = "down" ] && [ -n "$GEMINI_API_KEY" ] && [ "$GEMINI_API_KEY" != "YOUR_GEMINI_API_KEY" ]; then
+                            diag=$(gemini_ask "Internet just recovered after a drop. Briefly explain any WAN/DHCP/link clue in these logs in 2 lines: $(cmd_logs)" || true)
+                            [ -n "$diag" ] && diag="
+
+🤖 AI Diagnosis: ${diag}"
+                        fi
+                        tg_send "$TG_ADMIN_CHAT_ID" "🟢 Internet RECOVERED (${avg} ms)${diag}"
+                        ;;
                 esac
             fi
             echo "$cur_net" > "$LAST_NET_FILE"
+
+            # 4. Daily Health Digest
+            local today cur_hr last_day
+            today=$(date +%Y-%m-%d)
+            cur_hr=$(date +%H)
+            last_day=$(cat "$LAST_DIGEST_DAY_FILE" 2>/dev/null || echo "")
+            if [ "$cur_hr" = "$DAILY_DIGEST_HOUR" ] && [ "$last_day" != "$today" ]; then
+                echo "$today" > "$LAST_DIGEST_DAY_FILE"
+                tg_send "$TG_ADMIN_CHAT_ID" "☀️ Daily Router Health Digest
+
+$(cmd_status)" "$MAIN_MENU_KB"
+            fi
         fi
         sleep "$MONITOR_INTERVAL"
     done
 }
+
+# Register Telegram / command menu on startup
+tg_register_commands &
 
 # Start background monitor
 run_monitor_loop &
 MON_PID=$!
 trap 'kill "$MON_PID" 2>/dev/null || true' EXIT INT TERM
 
-# Main Telegram long-polling loop
+# Main Telegram long-polling loop (messages + inline button callbacks)
 OFFSET=$(cat "$OFFSET_FILE" 2>/dev/null || echo 0)
 while true; do
     RESP=$(curl -sS -m $((POLL_TIMEOUT + 10)) \
         "${TG_API}/getUpdates?timeout=${POLL_TIMEOUT}&offset=${OFFSET}" 2>/dev/null || true)
     [ -n "$RESP" ] || { sleep 3; continue; }
 
-    # Iterate over updates using jsonfilter
     IDX=0
     while true; do
         UID=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].update_id" 2>/dev/null || true)
         [ -n "$UID" ] || break
-        CID=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].message.chat.id" 2>/dev/null || true)
-        TXT=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].message.text" 2>/dev/null || true)
-        if [ -n "$CID" ] && [ -n "$TXT" ]; then
-            handle_message "$CID" "$TXT" &
+
+        CB_ID=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].callback_query.id" 2>/dev/null || true)
+        if [ -n "$CB_ID" ]; then
+            CID=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].callback_query.message.chat.id" 2>/dev/null || true)
+            CBDATA=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].callback_query.data" 2>/dev/null || true)
+            tg_answer_cb "$CB_ID" &
+            case "$CBDATA" in
+                cmd:*)
+                    handle_message "$CID" "${CBDATA#cmd:}" &
+                    ;;
+            esac
+        else
+            CID=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].message.chat.id" 2>/dev/null || true)
+            TXT=$(printf '%s' "$RESP" | jsonfilter -e "@.result[${IDX}].message.text" 2>/dev/null || true)
+            if [ -n "$CID" ] && [ -n "$TXT" ]; then
+                handle_message "$CID" "$TXT" &
+            fi
         fi
+
         OFFSET=$((UID + 1))
         echo "$OFFSET" > "$OFFSET_FILE"
         IDX=$((IDX + 1))
