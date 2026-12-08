@@ -1,5 +1,10 @@
 # OpenWrt AI Live Agent (JioRouter AX6000 / `JIDU6811`)
 
+> [!CAUTION]
+> **IMPORTANT DISCLAIMER**
+> 
+> This repository and its linked content are strictly for educational and research purposes. We do not support, promote, or encourage any illegal activities or Terms of Service violations. Modifying your ODU/IDU devices or firmware carries inherent risks, including voiding your warranty or permanently bricking your device. Proceed entirely at your own risk. The devices used for this research were obtained from the second-hand/scrap market and are not associated with any active official ISP subscription. We strongly discourage anyone from retaining or modifying equipment that is still under an active service agreement.
+
 ![OpenWrt AI Live Agent Pro Menu](screenshots/pro-menu-banner.jpg)
 
 A **zero-dependency (~1.5 MB RAM)** **Telegram + Google Gemini AI Live Router Assistant** built for OpenWrt (tested on **JioRouter AX6000 `JIDU6811` / Qualcomm IPQ9574, OpenWrt SNAPSHOT `aarch64`**).
